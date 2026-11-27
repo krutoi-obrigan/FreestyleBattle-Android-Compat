@@ -1,3 +1,4 @@
+
 plugins {
     id 'eclipse'
     id 'idea'
@@ -7,6 +8,7 @@ plugins {
 
 group = 'dev.freestylecompat'
 version = '0.1.0'
+
 base {
     archivesName = 'FreestyleBattle-Android-Compat'
 }
@@ -21,6 +23,7 @@ minecraft {
         client {
             workingDirectory project.file('run')
             property 'forge.logging.console.level', 'info'
+
             mods {
                 freestyle_android_compat {
                     source sourceSets.main
@@ -32,14 +35,32 @@ minecraft {
 
 repositories {
     mavenCentral()
-    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    maven {
+        url = 'https://repo.spongepowered.org/repository/maven-public/'
+    }
 }
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.20.1-47.4.28'
+
     compileOnly 'org.spongepowered:mixin:0.8.5'
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
     compileOnly 'net.java.dev.jna:jna:5.13.0'
+}
+
+// внатуре
+// ягей
+sourceSets {
+    compileOnlyStubs {
+        java.srcDir 'src/compileOnlyStubs/java'
+    }
+}
+
+sourceSets.main.compileClasspath += sourceSets.compileOnlyStubs.output
+
+tasks.named('compileJava') {
+    dependsOn tasks.named('compileOnlyStubsClasses')
 }
 
 tasks.named('jar', Jar).configure {
