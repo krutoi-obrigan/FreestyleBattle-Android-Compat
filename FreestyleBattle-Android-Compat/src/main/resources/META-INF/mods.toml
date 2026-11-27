@@ -1,0 +1,34 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="freestyle_android_compat"
+version="0.1.0"
+displayName="FreestyleBattle Android Compatibility"
+authors="FreestyleBattle-Android-Compat"
+description='''
+Android ARM64 native-library loading adapter for FreestyleBattle.
+Requires the original FreestyleBattle mod.
+'''
+
+[[dependencies.freestyle_android_compat]]
+modId="forge"
+mandatory=true
+versionRange="[47.4.28,)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.freestyle_android_compat]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.freestyle_android_compat]]
+modId="freestyle"
+mandatory=true
+versionRange="[1.0.0,)"
+ordering="AFTER"
+side="CLIENT"
