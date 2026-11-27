@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.freestylecompat.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "VoskBundleMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
