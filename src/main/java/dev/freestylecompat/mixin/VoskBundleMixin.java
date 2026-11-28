@@ -12,12 +12,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.AtomicMoveNotSupportedException;
 
 @Mixin(value = VoskBundle.class, remap = false)
 public abstract class VoskBundleMixin {
@@ -35,10 +33,19 @@ public abstract class VoskBundleMixin {
         Path originalPath,
         CallbackInfo callback
     ) {
-        if (!isAndroidArm64()) {
+        String osName = System.getProperty("os.name", "").toLowerCase();
+        String osArch = System.getProperty("os.arch", "").toLowerCase();
+
+        boolean linuxArm64 =
+            osName.contains("linux")
+            && (osArch.equals("aarch64") || osArch.equals("arm64"));
+
+        // Остальные платформы обрабатывает оригинальный мод.
+        if (!linuxArm64) {
             return;
         }
 
+        // Если библиотека уже загружена, повторная загрузка не нужна.
         if (nativesLoaded) {
             callback.cancel();
             return;
@@ -46,10 +53,15 @@ public abstract class VoskBundleMixin {
 
         try {
             loadAndroidLibrary();
+
             nativesLoaded = true;
             callback.cancel();
 
-        } catch (Exception exception) {
+            System.out.println(
+                "[FreestyleCompat] Android ARM64 Vosk loaded successfully"
+            );
+
+        } catch (Throwable exception) {
             throw new IllegalStateException(
                 "Failed to initialize Android ARM64 Vosk",
                 exception
@@ -57,132 +69,81 @@ public abstract class VoskBundleMixin {
         }
     }
 
-    private static boolean isAndroidArm64() {
-        String arch = System.getProperty("os.arch", "")
-            .toLowerCase();
-
-        String runtime = System.getProperty("java.runtime.name", "")
-            .toLowerCase();
-
-        String vm = System.getProperty("java.vm.name", "")
-            .toLowerCase();
-
-        boolean arm64 =
-            arch.equals("aarch64") || arch.equals("arm64");
-
-        boolean android =
-            runtime.contains("android") ||
-            vm.contains("dalvik") ||
-            vm.contains("android");
-
-        return arm64 && android;
-    }
-
     private static void loadAndroidLibrary() throws Exception {
-        String tempDirectory = System.getProperty("java.io.tmpdir");
+        String tmpDir = System.getProperty("java.io.tmpdir");
 
-        if (tempDirectory == null || tempDirectory.isBlank()) {
+        if (tmpDir == null || tmpDir.isEmpty()) {
             throw new IOException("java.io.tmpdir is not configured");
         }
 
-        Path directory = Path.of(
-            tempDirectory,
-            "freestyle-android-compat",
-            "natives"
-        );
+        Path nativeDirectory = Path.of(tmpDir)
+            .resolve("freestyle-android-compat")
+            .resolve("natives");
 
-        Files.createDirectories(directory);
+        Files.createDirectories(nativeDirectory);
 
-        Path libraryFile = directory.resolve("libvosk.so");
-        Path temporaryFile = Files.createTempFile(
-            directory,
-            "libvosk-",
-            ".tmp"
-        );
+        Path libraryPath = nativeDirectory.resolve("libvosk.so");
 
-        try {
-            InputStream resource =
-                VoskBundleMixin.class.getResourceAsStream(
-                    "/android-aarch64/libvosk.so"
-                );
+        // Копируем Android ARM64 библиотеку из ресурсов мода.
+        try (InputStream input = VoskBundleMixin.class
+                .getResourceAsStream("/android-aarch64/libvosk.so")) {
 
-            if (resource == null) {
+            if (input == null) {
                 throw new IOException(
-                    "Android ARM64 libvosk.so resource not found"
+                    "Resource /android-aarch64/libvosk.so not found"
                 );
             }
 
-            try (InputStream input = resource) {
-                Files.copy(
-                    input,
-                    temporaryFile,
-                    StandardCopyOption.REPLACE_EXISTING
-                );
-            }
+            Path temporaryFile = nativeDirectory.resolve("libvosk.so.tmp");
+
+            Files.copy(
+                input,
+                temporaryFile,
+                StandardCopyOption.REPLACE_EXISTING
+            );
 
             try {
                 Files.move(
                     temporaryFile,
-                    libraryFile,
+                    libraryPath,
                     StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE
                 );
-            } catch (AtomicMoveNotSupportedException exception) {
+            } catch (IOException atomicMoveError) {
                 Files.move(
                     temporaryFile,
-                    libraryFile,
+                    libraryPath,
                     StandardCopyOption.REPLACE_EXISTING
                 );
             }
-
-        } finally {
-            Files.deleteIfExists(temporaryFile);
         }
 
-        NativeLibrary library = NativeLibrary.getInstance(
-            libraryFile.toAbsolutePath().toString()
-        );
+        // Загружаем библиотеку через JNA.
+        NativeLibrary nativeLibrary =
+            NativeLibrary.getInstance(libraryPath.toAbsolutePath().toString());
 
-        Class<?> libVosk = Class.forName(
-            "com.freestyle.mod.voice.LibVosk"
-        );
+        // Регистрируем библиотеку в LibVosk оригинального мода.
+        Class<?> libVoskClass =
+            Class.forName("com.freestyle.mod.voice.LibVosk");
 
-        Method register = libVosk.getDeclaredMethod(
+        Class<?> nativeLibraryClass =
+            Class.forName("com.sun.jna.NativeLibrary");
+
+        Method registerMethod = libVoskClass.getDeclaredMethod(
             "register",
-            NativeLibrary.class
+            nativeLibraryClass
         );
 
-        register.setAccessible(true);
-        invoke(register, null, library);
+        registerMethod.setAccessible(true);
+        registerMethod.invoke(null, nativeLibrary);
 
-        Method setLogLevel = libVosk.getDeclaredMethod(
+        // Отключаем логирование Vosk.
+        Method logLevelMethod = libVoskClass.getDeclaredMethod(
             "vosk_set_log_level",
             int.class
         );
 
-        setLogLevel.setAccessible(true);
-        invoke(setLogLevel, null, -1);
-    }
-
-    private static Object invoke(
-        Method method,
-        Object receiver,
-        Object... arguments
-    ) throws Exception {
-        try {
-            return method.invoke(receiver, arguments);
-        } catch (InvocationTargetException exception) {
-            Throwable cause = exception.getCause();
-
-            if (cause instanceof Exception) {
-                throw (Exception) cause;
-            }
-
-            if (cause instanceof Error) {
-                throw (Error) cause;
-            }
-
-            throw exception;
-        }
+        logLevelMethod.setAccessible(true);
+        logLevelMethod.invoke(null, -1);
     }
 }
