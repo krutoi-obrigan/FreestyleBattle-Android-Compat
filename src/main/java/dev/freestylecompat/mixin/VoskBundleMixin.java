@@ -36,16 +36,13 @@ public abstract class VoskBundleMixin {
         String osName = System.getProperty("os.name", "").toLowerCase();
         String osArch = System.getProperty("os.arch", "").toLowerCase();
 
-        boolean linuxArm64 =
-            osName.contains("linux")
+        boolean linuxArm64 = osName.contains("linux")
             && (osArch.equals("aarch64") || osArch.equals("arm64"));
 
-        // Остальные платформы обрабатывает оригинальный мод.
         if (!linuxArm64) {
             return;
         }
 
-        // Если библиотека уже загружена, повторная загрузка не нужна.
         if (nativesLoaded) {
             callback.cancel();
             return;
@@ -62,6 +59,8 @@ public abstract class VoskBundleMixin {
             );
 
         } catch (Throwable exception) {
+            exception.printStackTrace();
+
             throw new IllegalStateException(
                 "Failed to initialize Android ARM64 Vosk",
                 exception
@@ -84,20 +83,53 @@ public abstract class VoskBundleMixin {
 
         Path libraryPath = nativeDirectory.resolve("libvosk.so");
 
-        // Копируем Android ARM64 библиотеку из ресурсов мода.
-        try (InputStream input = VoskBundleMixin.class
-                .getResourceAsStream("/android-aarch64/libvosk.so")) {
+        String[] resourcePaths = {
+            "android-aarch64/libvosk.so",
+            "FreestyleBattle-Android-Compat/src/main/resources/android-aarch64/libvosk.so",
+            "src/main/resources/android-aarch64/libvosk.so"
+        };
+
+        InputStream input = null;
+        String foundPath = null;
+
+        ClassLoader modLoader = VoskBundleMixin.class.getClassLoader();
+
+        for (String resourcePath : resourcePaths) {
+            input = modLoader.getResourceAsStream(resourcePath);
 
             if (input == null) {
-                throw new IOException(
-                    "Resource /android-aarch64/libvosk.so not found"
-                );
+                input = Thread.currentThread()
+                    .getContextClassLoader()
+                    .getResourceAsStream(resourcePath);
             }
 
+            if (input == null) {
+                input = VoskBundleMixin.class
+                    .getResourceAsStream("/" + resourcePath);
+            }
+
+            if (input != null) {
+                foundPath = resourcePath;
+                break;
+            }
+        }
+
+        if (input == null) {
+            throw new IOException(
+                "libvosk.so not found in mod resources. Checked: "
+                    + String.join(", ", resourcePaths)
+            );
+        }
+
+        System.out.println(
+            "[FreestyleCompat] Found native resource: " + foundPath
+        );
+
+        try (InputStream resource = input) {
             Path temporaryFile = nativeDirectory.resolve("libvosk.so.tmp");
 
             Files.copy(
-                input,
+                resource,
                 temporaryFile,
                 StandardCopyOption.REPLACE_EXISTING
             );
@@ -109,7 +141,7 @@ public abstract class VoskBundleMixin {
                     StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE
                 );
-            } catch (IOException atomicMoveError) {
+            } catch (IOException exception) {
                 Files.move(
                     temporaryFile,
                     libraryPath,
@@ -118,11 +150,13 @@ public abstract class VoskBundleMixin {
             }
         }
 
-        // Загружаем библиотеку через JNA.
+        System.out.println(
+            "[FreestyleCompat] Native library copied to: " + libraryPath
+        );
+
         NativeLibrary nativeLibrary =
             NativeLibrary.getInstance(libraryPath.toAbsolutePath().toString());
 
-        // Регистрируем библиотеку в LibVosk оригинального мода.
         Class<?> libVoskClass =
             Class.forName("com.freestyle.mod.voice.LibVosk");
 
@@ -137,7 +171,6 @@ public abstract class VoskBundleMixin {
         registerMethod.setAccessible(true);
         registerMethod.invoke(null, nativeLibrary);
 
-        // Отключаем логирование Vosk.
         Method logLevelMethod = libVoskClass.getDeclaredMethod(
             "vosk_set_log_level",
             int.class
