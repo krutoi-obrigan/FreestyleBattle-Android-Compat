@@ -54,8 +54,33 @@ public final class MicDiagnostic {
         String result;
 
         try {
-            Class<?> audioRecordClass =
-                Class.forName("android.media.AudioRecord");
+            System.out.println("[FreestyleCompat] java.vm.name="
+    + System.getProperty("java.vm.name"));
+
+System.out.println("[FreestyleCompat] java.runtime.name="
+    + System.getProperty("java.runtime.name"));
+
+System.out.println("[FreestyleCompat] java.class.path="
+    + System.getProperty("java.class.path"));
+
+System.out.println("[FreestyleCompat] Current classloader="
+    + MicDiagnostic.class.getClassLoader());
+
+System.out.println("[FreestyleCompat] Context classloader="
+    + Thread.currentThread().getContextClassLoader());
+
+System.out.println("[FreestyleCompat] System classloader="
+    + ClassLoader.getSystemClassLoader());
+
+ClassLoader loader = MicDiagnostic.class.getClassLoader();
+
+while (loader != null) {
+    System.out.println("[FreestyleCompat] Parent loader=" + loader);
+    loader = loader.getParent();
+}
+
+Class<?> audioRecordClass =
+    Class.forName("android.media.AudioRecord");
 
             System.out.println(
                 "[FreestyleCompat] AudioRecord class found"
