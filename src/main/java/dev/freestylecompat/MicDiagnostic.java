@@ -8,15 +8,14 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.openal.ALC10;
+import org.lwjgl.openal.ALC11;
+import org.lwjgl.openal.AL10;
 import org.slf4j.Logger;
 
-import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioSystem;
-import javax.sound.sampled.TargetDataLine;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 @Mod.EventBusSubscriber(
     modid = "freestyle_android_compat",
@@ -37,14 +36,14 @@ public final class MicDiagnostic {
                 .executes(context -> {
                     if (!TEST_RUNNING.compareAndSet(false, true)) {
                         context.getSource().sendFailure(
-                            Component.literal("[Compat] Mic test is already running.")
+                            Component.literal("[Compat] Microphone test is already running.")
                         );
                         return 0;
                     }
 
                     context.getSource().sendSuccess(
                         () -> Component.literal(
-                            "[Compat] Testing Java Sound mic at 48 kHz and 16 kHz. Check latest.log."
+                            "[Compat] Starting OpenAL Capture test (48 kHz, then 16 kHz). Check latest.log."
                         ),
                         false
                     );
@@ -54,8 +53,19 @@ public final class MicDiagnostic {
                             runTests();
                         } finally {
                             TEST_RUNNING.set(false);
+                            Minecraft.getInstance().execute(() -> {
+                                if (Minecraft.getInstance().player != null) {
+                                    Minecraft.getInstance().player.displayClientMessage(
+                                        Component.literal(
+                                            "[Compat] OpenAL mic test finished. Check latest.log for 'OpenAL Capture'."
+                                        ),
+                                        false
+                                    );
+                                }
+                            });
                         }
-                    }, "FreestyleCompat-MicTest");
+                    }, "FreestyleCompat-OpenALMicTest");
+
                     testThread.setDaemon(true);
                     testThread.start();
                     return 1;
@@ -64,149 +74,137 @@ public final class MicDiagnostic {
     }
 
     private static void runTests() {
-        LOGGER.info("[FreestyleCompat] ===== Java Sound microphone test started =====");
+        LOGGER.info("[FreestyleCompat] ===== OpenAL Capture microphone test started =====");
         LOGGER.info("[FreestyleCompat] os.name={}, os.arch={}, java.version={}",
             System.getProperty("os.name"),
             System.getProperty("os.arch"),
             System.getProperty("java.version"));
 
-        testFormat(48000);
-        testFormat(16000);
+        testCaptureFormat(48000);
+        testCaptureFormat(16000);
 
-        LOGGER.info("[FreestyleCompat] ===== Java Sound microphone test finished =====");
-
-        Minecraft.getInstance().execute(() -> {
-            if (Minecraft.getInstance().player != null) {
-                Minecraft.getInstance().player.displayClientMessage(
-                    Component.literal(
-                        "[FreestyleCompat] Mic test finished. Check latest.log for both sample rates."
-                    ),
-                    false
-                );
-            }
-        });
+        LOGGER.info("[FreestyleCompat] ===== OpenAL Capture microphone test finished =====");
     }
 
-    private static void testFormat(int sampleRate) {
-        AudioFormat format = new AudioFormat(
-            AudioFormat.Encoding.PCM_SIGNED,
-            sampleRate,
-            16,
-            1,
-            2,
-            sampleRate,
-            false
-        );
+    private static void testCaptureFormat(int sampleRate) {
+        final int channels = 1;
+        final int bytesPerSample = 2;
+        final int requestedBufferSamples = sampleRate * 2;
+        long device = 0L;
 
-        TargetDataLine line = null;
+        LOGGER.info("[FreestyleCompat] OpenAL Capture: trying {} Hz, mono, signed 16-bit PCM",
+            sampleRate);
+
         try {
-            LOGGER.info("[FreestyleCompat] Java Sound mic test: trying {} Hz, 16-bit, mono",
-                sampleRate);
+            device = ALC11.alcCaptureOpenDevice(
+                (ByteBuffer) null,
+                sampleRate,
+                AL10.AL_FORMAT_MONO16,
+                requestedBufferSamples
+            );
 
-            line = AudioSystem.getTargetDataLine(format);
-            line.open(format, 4096);
-            LOGGER.info("[FreestyleCompat] {} Hz: OPEN SUCCESS; lineInfo={}, bufferSize={}, available={}",
-                sampleRate, line.getLineInfo(), line.getBufferSize(), line.available());
-
-            line.start();
-            boolean running = line.isRunning();
-            LOGGER.info("[FreestyleCompat] {} Hz: after start: isOpen={}, isRunning={}, available={}",
-                sampleRate, line.isOpen(), running, line.available());
-
-            if (!running) {
-                LOGGER.warn("[FreestyleCompat] {} Hz: NOT RUNNING after start; skipping read to avoid a blocked test",
-                    sampleRate);
+            if (device == 0L) {
+                int error = ALC10.alcGetError(0L);
+                LOGGER.error(
+                    "[FreestyleCompat] OpenAL Capture {} Hz RESULT: OPEN FAILED; ALC error=0x{}",
+                    sampleRate,
+                    Integer.toHexString(error)
+                );
                 return;
             }
 
-            CountDownLatch finished = new CountDownLatch(1);
-            AtomicLong bytesRead = new AtomicLong(0);
-            AtomicLong samplesRead = new AtomicLong(0);
-            AtomicLong sumSquares = new AtomicLong(0);
-            AtomicLong peak = new AtomicLong(0);
-            AtomicLong zeroReads = new AtomicLong(0);
+            int openError = ALC10.alcGetError(device);
+            LOGGER.info(
+                "[FreestyleCompat] OpenAL Capture {} Hz: device opened; ALC error=0x{}",
+                sampleRate,
+                Integer.toHexString(openError)
+            );
 
-            TargetDataLine activeLine = line;
-            Thread reader = new Thread(() -> {
-                try {
-                    byte[] buffer = new byte[2048];
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                    while (System.nanoTime() < deadline && activeLine.isOpen()) {
-                        int count = activeLine.read(buffer, 0, buffer.length);
-                        if (count < 0) {
-                            break;
-                        }
-                        if (count == 0) {
-                            zeroReads.incrementAndGet();
-                            continue;
-                        }
+            ALC11.alcCaptureStart(device);
+            int startError = ALC10.alcGetError(device);
+            LOGGER.info(
+                "[FreestyleCompat] OpenAL Capture {} Hz: capture start requested; ALC error=0x{}",
+                sampleRate,
+                Integer.toHexString(startError)
+            );
 
-                        bytesRead.addAndGet(count);
-                        for (int i = 0; i + 1 < count; i += 2) {
-                            int sample = (short) (
-                                (buffer[i] & 0xFF) | (buffer[i + 1] << 8)
-                            );
-                            long absolute = Math.abs((long) sample);
-                            peak.accumulateAndGet(absolute, Math::max);
-                            sumSquares.addAndGet((long) sample * sample);
-                            samplesRead.incrementAndGet();
-                        }
-                    }
-                } catch (Throwable error) {
-                    LOGGER.warn("[FreestyleCompat] {} Hz: reader thread failed: {}",
-                        sampleRate, error.toString());
-                } finally {
-                    finished.countDown();
-                }
-            }, "FreestyleCompat-MicReader-" + sampleRate);
-            reader.setDaemon(true);
-            reader.start();
+            // Give the capture backend time to collect samples.
+            Thread.sleep(1500L);
 
-            boolean completed = finished.await(3, TimeUnit.SECONDS);
-            if (!completed) {
-                LOGGER.warn("[FreestyleCompat] {} Hz: READ TIMEOUT after 3 seconds; closing line",
-                    sampleRate);
-                try {
-                    line.close();
-                } catch (Throwable ignored) {
-                }
-                finished.await(1, TimeUnit.SECONDS);
+            int availableSamples = ALC10.alcGetInteger(device, ALC11.ALC_CAPTURE_SAMPLES);
+            int queryError = ALC10.alcGetError(device);
+
+            LOGGER.info(
+                "[FreestyleCompat] OpenAL Capture {} Hz: availableSamples={}, ALC error=0x{}",
+                sampleRate,
+                availableSamples,
+                Integer.toHexString(queryError)
+            );
+
+            if (availableSamples <= 0) {
+                LOGGER.warn(
+                    "[FreestyleCompat] OpenAL Capture {} Hz RESULT: NO SAMPLES AVAILABLE",
+                    sampleRate
+                );
+                return;
             }
 
-            long samples = samplesRead.get();
-            double rms = samples > 0
-                ? Math.sqrt((double) sumSquares.get() / samples)
+            int samplesToRead = Math.min(availableSamples, sampleRate);
+            ByteBuffer audio = BufferUtils.createByteBuffer(samplesToRead * bytesPerSample);
+
+            ALC11.alcCaptureSamples(device, audio, samplesToRead);
+            int readError = ALC10.alcGetError(device);
+
+            long sumSquares = 0L;
+            int peak = 0;
+            for (int i = 0; i + 1 < samplesToRead * bytesPerSample; i += 2) {
+                int sample = (short) (
+                    (audio.get(i) & 0xFF) | (audio.get(i + 1) << 8)
+                );
+                int absolute = Math.abs(sample);
+                if (absolute > peak) {
+                    peak = absolute;
+                }
+                sumSquares += (long) sample * sample;
+            }
+
+            double rms = samplesToRead > 0
+                ? Math.sqrt((double) sumSquares / samplesToRead)
                 : 0.0;
 
             LOGGER.info(
-                "[FreestyleCompat] Java Sound mic test {} Hz RESULT: opened=true, running={}, readCompleted={}, bytes={}, samples={}, zeroReads={}, peak={}, rms={}",
-                sampleRate, running, completed, bytesRead.get(), samples, zeroReads.get(),
-                peak.get(), rms
+                "[FreestyleCompat] OpenAL Capture {} Hz RESULT: READ SUCCESS; samplesRead={}, peak={}, rms={}, ALC error=0x{}",
+                sampleRate,
+                samplesToRead,
+                peak,
+                rms,
+                Integer.toHexString(readError)
             );
         } catch (Throwable error) {
             LOGGER.error(
-                "[FreestyleCompat] Java Sound mic test {} Hz RESULT: FAILED; {}: {}",
+                "[FreestyleCompat] OpenAL Capture {} Hz RESULT: FAILED; {}: {}",
                 sampleRate,
                 error.getClass().getName(),
                 error.getMessage(),
                 error
             );
         } finally {
-            if (line != null) {
+            if (device != 0L) {
                 try {
-                    if (line.isRunning()) {
-                        line.stop();
-                    }
+                    ALC11.alcCaptureStop(device);
                 } catch (Throwable error) {
-                    LOGGER.warn("[FreestyleCompat] {} Hz: error while stopping mic line",
+                    LOGGER.warn("[FreestyleCompat] OpenAL Capture {} Hz: stop failed",
                         sampleRate, error);
                 }
                 try {
-                    if (line.isOpen()) {
-                        line.close();
-                    }
+                    boolean closed = ALC11.alcCaptureCloseDevice(device);
+                    LOGGER.info(
+                        "[FreestyleCompat] OpenAL Capture {} Hz: device closed={}",
+                        sampleRate,
+                        closed
+                    );
                 } catch (Throwable error) {
-                    LOGGER.warn("[FreestyleCompat] {} Hz: error while closing mic line",
+                    LOGGER.warn("[FreestyleCompat] OpenAL Capture {} Hz: close failed",
                         sampleRate, error);
                 }
             }
